@@ -1,0 +1,53 @@
+name: chrome-video-benchmark
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Setup tools
+        run: |
+          date +%s > /tmp/test-start
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core
+          npm install playwright@1.57.0
+          google-chrome --version
+      - name: Render 300 frames
+        run: |
+          cat > render.cjs <<'JAVASCRIPT'
+          const {chromium}=require('playwright');
+          const fs=require('fs');
+          (async()=>{
+          const start=Date.now(); const browser=await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+          const page=await browser.newPage({viewport:{width:1080,height:1920},deviceScaleFactor:1});
+          await page.setContent(`<html><meta charset="utf-8"><style>body{margin:0;background:#0b1731;color:white;font-family:sans-serif}main{height:1920px;background:radial-gradient(circle at 50% 35%,#235a70,#0b1731 70%);position:relative;overflow:hidden}h1{position:absolute;top:250px;width:100%;text-align:center;font-size:78px}h2{position:absolute;top:450px;width:100%;text-align:center;font-size:70px}#ball{position:absolute;width:220px;height:220px;border-radius:50%;background:#f6b94f;box-shadow:0 0 80px #e99b48;top:900px}#bar{position:absolute;bottom:180px;height:20px;left:90px;background:#67e6bf}#label{position:absolute;bottom:260px;width:100%;text-align:center;font-size:54px}</style><main><h1>CHROME RENDER TEST</h1><h2 dir="rtl">اختبار فيديو تجريبي</h2><div id="ball"></div><div id="label"></div><div id="bar"></div></main></html>`);
+          await page.evaluate(()=>document.fonts.ready);
+          fs.mkdirSync('frames',{recursive:true});
+          for(let f=0;f<300;f++) {await page.evaluate(f=>{document.querySelector('#ball').style.left=(430+300*Math.sin(f/299*2*Math.PI))+'px';document.querySelector('#bar').style.width=(900*f/299)+'px';document.querySelector('#label').textContent=(f/30).toFixed(2)+' s';},f);await page.screenshot({path:'frames/'+String(f).padStart(5,'0')+'.png'});}
+          await browser.close();console.log('CHROME_RENDER_SECONDS='+((Date.now()-start)/1000));
+          })();
+          JAVASCRIPT
+          /usr/bin/time -v node render.cjs 2>&1 | tee render-metrics.txt
+      - name: Encode and inspect
+        run: |
+          /usr/bin/time -v ffmpeg -y -framerate 30 -i frames/%05d.png -c:v libx264 -preset medium -crf 20 -pix_fmt yuv420p -movflags +faststart output.mp4 2>&1 | tee encode-metrics.txt
+          ffprobe -v error -show_entries stream=width,height,r_frame_rate,nb_frames -show_entries format=duration,size -of json output.mp4 | tee media-info.json
+          echo SETUP_RENDER_ENCODE_SECONDS=$(($(date +%s)-$(cat /tmp/test-start))) | tee total.txt
+          cp frames/00000.png first.png
+          cp frames/00150.png middle.png
+          cp frames/00299.png last.png
+      - name: Export result
+        uses: actions/upload-artifact@v4
+        with:
+          name: chrome-video-benchmark
+          retention-days: 1
+          path: |
+            output.mp4
+            first.png
+            middle.png
+            last.png
+            *metrics.txt
+            media-info.json
+            total.txt
